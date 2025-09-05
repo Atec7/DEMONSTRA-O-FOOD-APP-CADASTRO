@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>⚡Admin — Cadastro</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-thumb { background: #FFD700; border-radius: 3px; }
+  ::-webkit-scrollbar-track { background: #1F2937; }
+  .fade { transition: all 0.3s ease; }
+  .side-panel { width: 350px; max-width: 95vw; }
+  #imgPreview { width: 100%; height: 150px; object-fit: cover; border-radius: 0.5rem; margin-bottom: 0.5rem; display: none; }
+</style>
+</head>
+<body class="bg-gray-900 text-gray-100 font-sans">
+
+<div class="flex min-h-screen">
+
+  <!-- FORMULÁRIO LATERAL -->
+  <aside class="side-panel bg-gray-800 p-4 flex flex-col gap-4">
+    <h2 class="text-yellow-400 font-bold text-xl">Cadastrar / Editar Produto</h2>
+    <input id="prodId" placeholder="ID (aparece ao editar)" readonly class="px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+    <input id="prodNome" placeholder="Nome" class="px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+    <textarea id="prodDesc" placeholder="Descrição" class="px-3 py-2 rounded bg-gray-700 border border-gray-600"></textarea>
+    <input id="prodPreco" type="number" placeholder="Preço (R$)" class="px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+    
+    <!-- Categorias dinâmicas -->
+    <!-- Categoria com sugestão dinâmica -->
+<input id="prodCategoria" list="categoriaList" placeholder="Categoria" class="px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+<datalist id="categoriaList"></datalist>
+    </select>
+    <label class="flex items-center gap-2">
+      <input id="prodPromo" type="checkbox"/> Promocional
+    </label>
+    <label class="flex items-center gap-2">
+      <input id="prodInativo" type="checkbox"/> Inativo (não aparece para clientes)
+    </label>
+    
+    <!-- Upload e pré-visualização -->
+    <img id="imgPreview" alt="Pré-visualização"/>
+    <input id="prodImgUpload" type="file" accept="image/*" class="px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+    
+    <div class="flex gap-2 mt-2">
+      <button id="btnSaveProd" class="bg-yellow-400 text-black px-3 py-2 rounded font-semibold flex-1">Salvar</button>
+      <button id="btnNewProd" class="bg-gray-700 px-3 py-2 rounded flex-1">Novo</button>
+      <button id="btnDelProd" class="bg-red-600 px-3 py-2 rounded flex-1">Excluir</button>
+    </div>
+  </aside>
+</aside>
+
+  <!-- LISTA DE PRODUTOS -->
+  <main class="flex-1 p-4">
+    <div class="flex gap-2 mb-4">
+      <input id="prodSearch" placeholder="Buscar produtos..." class="flex-1 px-3 py-2 rounded bg-gray-700 border border-gray-600"/>
+    </div>
+    <div id="prodList" class="grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 max-h-[90vh] overflow-auto"></div>
+  </main>
+
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.5.2/firebase-app.js";
+import { getDatabase, ref, push, set, update, remove, onValue } from "https://www.gstatic.com/firebasejs/10.5.2/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBzK6HfalJpnGaGFZptwJUfIkpugvevHNs",
+  authDomain: "delivery-demo-54f9c.firebaseapp.com",
+  databaseURL: "https://delivery-demo-54f9c-default-rtdb.firebaseio.com",
+  projectId: "delivery-demo-54f9c",
+  storageBucket: "delivery-demo-54f9c.firebasestorage.app",
+  messagingSenderId: "77029251394",
+  appId: "1:77029251394:web:5a4eca50ff529b96f710db"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>Array.from(r.querySelectorAll(s));
+const brl = v=>Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+
+let PRODUCTS = [];
+
+// DOM
+const prodListEl = $('#prodList');
+const prodId = $('#prodId'), prodNome = $('#prodNome'), prodDesc = $('#prodDesc'), prodPreco = $('#prodPreco'),
+      prodCategoria = $('#prodCategoria'), prodPromo = $('#prodPromo'), prodInativo = $('#prodInativo'), prodImgUpload = $('#prodImgUpload');
+const imgPreview = $('#imgPreview');
+const prodSearch = $('#prodSearch');
+const btnSaveProd = $('#btnSaveProd'), btnNewProd = $('#btnNewProd'), btnDelProd = $('#btnDelProd');
+
+// ImgBB API
+const apiKey = "95bb16ee776d7e20f26857cec98bd372";
+
+// --- Funções ---
+function escapeHtml(str){ return str.replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+async function uploadImage(file){
+  const formData = new FormData();
+  formData.append('image', file);
+  const res = await fetch(`https://api.imgbb.com/1/upload?key=${apiKey}`, { method: 'POST', body: formData });
+  const data = await res.json();
+  return data.data.url;
+}
+
+function showMessage(msg, tipo='success'){
+  const div = document.createElement('div');
+  div.textContent = msg;
+  div.className = `fixed top-4 right-4 px-4 py-2 rounded z-50 ${tipo==='success'?'bg-green-500':'bg-red-600'} text-black shadow-lg`;
+  document.body.appendChild(div);
+  setTimeout(()=> div.remove(),3000);
+}
+
+// --- Pré-visualização ---
+prodImgUpload.onchange = ()=>{
+  const file = prodImgUpload.files[0];
+  if(file){
+    const reader = new FileReader();
+    reader.onload = e=>{
+      imgPreview.src = e.target.result;
+      imgPreview.style.display = 'block';
+    };
+    reader.readAsDataURL(file);
+  } else imgPreview.style.display='none';
+}
+
+// --- Carregar Produtos ---
+onValue(ref(db,'produtos'), snap=>{
+  PRODUCTS=[];
+  snap.forEach(ch=>{
+    PRODUCTS.push({id: ch.key, ...ch.val()});
+  });
+  renderProductList();
+  renderCategoriaOptions();
+});
+
+function renderCategoriaOptions(){
+  const categorias = Array.from(new Set(PRODUCTS.map(p=>p.categoria).filter(c=>c))).sort();
+  const dataList = $('#categoriaList');
+  dataList.innerHTML = categorias.map(c=>`<option value="${c}">`).join('');
+}
+
+// --- Salvar Produto ---
+btnSaveProd.onclick = async()=>{
+  if(!prodNome.value||!prodPreco.value) return showMessage('Nome e preço obrigatórios','error');
+
+  let imageUrl = imgPreview.src && imgPreview.style.display==='block' ? imgPreview.src : '';
+  if(prodImgUpload.files.length>0) {
+    imageUrl = await uploadImage(prodImgUpload.files[0]);
+  }
+
+  const data = {
+    nome: prodNome.value.trim(),
+    descricao: prodDesc.value.trim(),
+    preco: Number(prodPreco.value)||0,
+    categoria: prodCategoria.value.trim(),
+    promocional: !!prodPromo.checked,
+    inativo: !!prodInativo.checked,
+    imagem: imageUrl
+  };
+
+  try{
+    if(prodId.value){
+      await update(ref(db,'produtos/'+prodId.value), data);
+      showMessage('Produto atualizado com sucesso!');
+    } else{
+      await set(push(ref(db,'produtos')), data);
+      showMessage('Produto cadastrado com sucesso!');
+    }
+    btnNewProd.click();
+  } catch(e){
+    showMessage('Erro ao salvar produto','error');
+  }
+};
+
+// --- Novo Produto ---
+btnNewProd.onclick = ()=>{
+  prodId.value=''; prodNome.value=''; prodDesc.value=''; prodPreco.value='';
+  prodCategoria.value=''; prodPromo.checked=false; prodInativo.checked=false;
+  prodImgUpload.value=''; imgPreview.src=''; imgPreview.style.display='none';
+};
+
+// --- Excluir Produto ---
+btnDelProd.onclick = async()=>{
+  if(!prodId.value) return showMessage('Selecione um produto','error');
+  if(!confirm('Excluir produto?')) return;
+  await remove(ref(db,'produtos/'+prodId.value));
+  showMessage('Produto excluído com sucesso!');
+  btnNewProd.click();
+};
+
+// --- Lista de Produtos ---
+prodSearch.oninput = renderProductList;
+
+function renderProductList(){
+  const term = prodSearch.value.toLowerCase().trim();
+  prodListEl.innerHTML = '';
+  PRODUCTS.filter(p=>`${p.nome} ${p.descricao} ${p.categoria||''}`.toLowerCase().includes(term)).forEach(p=>{
+    const div = document.createElement('div');
+    div.className = 'bg-gray-800 rounded-xl p-3 flex flex-col hover:shadow-lg hover:scale-105 transition transform relative';
+    div.innerHTML = `
+      <img src="${p.imagem||''}" class="w-full h-40 object-cover rounded-lg mb-2"/>
+      <div class="font-bold text-lg mb-1">${escapeHtml(p.nome)}</div>
+      <div class="text-xs text-gray-400 mb-1">${escapeHtml(p.categoria||'')}</div>
+      <div class="flex justify-between items-center">
+        <div class="text-yellow-400 font-bold">${brl(p.preco)}</div>
+        ${p.promocional?`<span class="bg-green-500 text-black px-2 py-1 text-xs rounded">PROMO</span>`:''}
+      </div>
+      <label class="flex items-center gap-2 mt-1">
+        <input type="checkbox" ${p.inativo?'checked':''} data-id="${p.id}" class="toggleInativo"/> Inativo
+      </label>
+      <div class="flex gap-2 mt-2">
+        <button data-id="${p.id}" class="btnEdit bg-gray-700 px-2 py-1 rounded text-sm flex-1">Editar</button>
+        <button data-id="${p.id}" class="btnDel bg-red-600 px-2 py-1 rounded text-sm flex-1">Excluir</button>
+      </div>
+    `;
+    prodListEl.appendChild(div);
+  });
+
+  $$('.btnEdit').forEach(b=>{
+    b.onclick = ()=>{
+      const prod = PRODUCTS.find(p=>p.id===b.dataset.id);
+      if(!prod) return;
+      prodId.value = prod.id;
+      prodNome.value = prod.nome;
+      prodDesc.value = prod.descricao;
+      prodPreco.value = prod.preco;
+      prodCategoria.value = prod.categoria||'';
+      prodPromo.checked = !!prod.promocional;
+      prodInativo.checked = !!prod.inativo;
+      if(prod.imagem){
+        imgPreview.src = prod.imagem;
+        imgPreview.style.display='block';
+      } else {
+        imgPreview.src='';
+        imgPreview.style.display='none';
+      }
+    };
+  });
+
+  $$('.btnDel').forEach(b=>{
+    b.onclick = async()=>{
+      if(!confirm('Excluir produto?')) return;
+      await remove(ref(db,'produtos/'+b.dataset.id));
+      showMessage('Produto excluído com sucesso!');
+      btnNewProd.click();
+    };
+  });
+
+  $$('.toggleInativo').forEach(cb=>{
+    cb.onchange = async()=>{
+      await update(ref(db,'produtos/'+cb.dataset.id), { inativo: cb.checked });
+      showMessage(`Produto ${cb.checked?'inativado':'ativado'}!`);
+    };
+  });
+}
+</script>
+
+</body>
+</html>
